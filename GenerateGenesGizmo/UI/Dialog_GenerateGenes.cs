@@ -32,6 +32,7 @@ namespace GenerateGenesGizmo.UI {
       new List<GenepackCatalogEntry>();
 
     private Vector2 _scrollPosition;
+    private float _lastDragRepaintTime;
 
     /// <summary>
     /// Initializes a new <see cref="Dialog_GenerateGenes"/> linked to
@@ -61,8 +62,16 @@ namespace GenerateGenesGizmo.UI {
     /// <inheritdoc />
     public override void DoWindowContents(Rect inRect) {
       if (!_container.IsValid) {
+        EndDragSelection();
         Close();
         return;
+      }
+
+      Event ev = Event.current;
+      if (_listState.IsDragSelecting
+        && ev.rawType == EventType.MouseUp
+        && ev.button == 0) {
+        EndDragSelection();
       }
 
       int remainingCapacity = _container.RemainingCapacity;
@@ -154,6 +163,12 @@ namespace GenerateGenesGizmo.UI {
         ? listOutRect.width - 16f
         : listOutRect.width;
       Rect viewRect = new Rect(0f, 0f, viewWidth, totalContentHeight);
+
+      HandleListDragSelection(
+        listOutRect,
+        viewWidth,
+        totalContentHeight,
+        remainingCapacity);
 
       bool mouseInViewport = Mouse.IsOver(listOutRect);
 
@@ -344,39 +359,135 @@ namespace GenerateGenesGizmo.UI {
       Rect chkCell = new Rect(chkX, rowRect.y, chkW, rowRect.height);
       float chkTopLeftX = chkCell.x + (chkCell.width - CheckboxSize) * 0.5f;
       float chkTopLeftY = chkCell.y + (chkCell.height - CheckboxSize) * 0.5f;
-      bool nextSelected = isSelected;
 
-      Widgets.Checkbox(
+      Widgets.CheckboxDraw(
         chkTopLeftX,
         chkTopLeftY,
-        ref nextSelected,
-        CheckboxSize,
-        disabled: checkboxDisabled);
+        isSelected,
+        checkboxDisabled,
+        CheckboxSize);
 
-      Rect rowBodyClickRect = new Rect(
-        rowRect.x,
-        rowRect.y,
-        Mathf.Max(0f, chkX - rowRect.x),
-        rowRect.height);
-      if (Widgets.ButtonInvisible(rowBodyClickRect)) {
-        if (!checkboxDisabled || isSelected) {
-          nextSelected = !isSelected;
-        }
-      }
-
-      if (nextSelected != isSelected) {
-        _listState.TrySetSelected(
-          entry.CatalogOrder,
-          nextSelected,
-          remainingCapacity);
-      }
-
-      if (mouseInViewport && Mouse.IsOver(rowRect) && geneDef != null) {
+      if (!_listState.IsDragSelecting
+        && mouseInViewport
+        && Mouse.IsOver(rowRect)
+        && geneDef != null) {
         TooltipHandler.TipRegion(
           rowRect,
           () => BuildGeneTooltip(geneDef),
           TooltipSeed ^ entry.CatalogOrder);
       }
+    }
+
+    private void HandleListDragSelection(
+      Rect listOutRect,
+      float viewWidth,
+      float totalContentHeight,
+      int remainingCapacity) {
+      if (_visibleRows.Count == 0) {
+        EndDragSelection();
+        return;
+      }
+
+      Event ev = Event.current;
+      Rect listContentRect = new Rect(
+        listOutRect.x,
+        listOutRect.y,
+        viewWidth,
+        listOutRect.height);
+
+      if (ev.type == EventType.MouseDown && ev.button == 0) {
+        if (listContentRect.Contains(ev.mousePosition)) {
+          float contentY =
+            (ev.mousePosition.y - listOutRect.y) + _scrollPosition.y;
+          int rowIndex = Mathf.FloorToInt(contentY / RowHeight);
+          if (rowIndex >= 0 && rowIndex < _visibleRows.Count) {
+            _listState.BeginDragSelection(rowIndex, remainingCapacity);
+            _lastDragRepaintTime = Time.realtimeSinceStartup;
+            ev.Use();
+          }
+          return;
+        }
+
+        EndDragSelection();
+        return;
+      }
+
+      if (!_listState.IsDragSelecting) {
+        return;
+      }
+
+      if ((ev.rawType == EventType.MouseUp && ev.button == 0)
+        || (ev.type == EventType.Repaint && !Input.GetMouseButton(0))) {
+        EndDragSelection();
+        return;
+      }
+
+      if (ev.type == EventType.Repaint) {
+        float maxScrollY = Mathf.Max(
+          0f,
+          totalContentHeight - listOutRect.height);
+        float now = Time.realtimeSinceStartup;
+        float dt = _lastDragRepaintTime > 0f
+          ? Mathf.Clamp(now - _lastDragRepaintTime, 0f, 0.1f)
+          : 0f;
+        _lastDragRepaintTime = now;
+
+        if (maxScrollY > 0f && dt > 0f) {
+          UpdateDragAutoScroll(
+            ev.mousePosition.y,
+            listOutRect,
+            maxScrollY,
+            dt);
+        }
+      }
+
+      if (ev.type == EventType.MouseDrag
+        || ev.type == EventType.Repaint
+        || ev.type == EventType.MouseMove) {
+        float clampedY = Mathf.Clamp(
+          ev.mousePosition.y,
+          listOutRect.y,
+          Mathf.Max(listOutRect.y, listOutRect.yMax - 0.01f));
+        float contentY = (clampedY - listOutRect.y) + _scrollPosition.y;
+        int rowIndex = Mathf.Clamp(
+          Mathf.FloorToInt(contentY / RowHeight),
+          0,
+          _visibleRows.Count - 1);
+        _listState.UpdateDragSelection(rowIndex, remainingCapacity);
+
+        if (ev.type == EventType.MouseDrag && ev.button == 0) {
+          ev.Use();
+        }
+      }
+    }
+
+    private void UpdateDragAutoScroll(
+      float mouseY,
+      Rect listOutRect,
+      float maxScrollY,
+      float dt) {
+      float direction = 0f;
+      float overflow = 0f;
+      if (mouseY < listOutRect.y) {
+        direction = -1f;
+        overflow = listOutRect.y - mouseY;
+      } else if (mouseY > listOutRect.yMax) {
+        direction = 1f;
+        overflow = mouseY - listOutRect.yMax;
+      } else {
+        return;
+      }
+
+      float speed = Mathf.Lerp(120f, 540f, Mathf.Clamp01(overflow / 80f));
+      _scrollPosition.y = Mathf.Clamp(
+        _scrollPosition.y + direction * speed * dt,
+        0f,
+        maxScrollY);
+    }
+
+    private void EndDragSelection() {
+      _lastDragRepaintTime = 0f;
+      _listState.EndDragSelection();
     }
 
     private void DrawFooterButtons(Rect rect, int remainingCapacity) {

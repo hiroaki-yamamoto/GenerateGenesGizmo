@@ -9,6 +9,7 @@ namespace GenerateGenesGizmo.Logic {
     private readonly Lock _sync = new Lock();
     private readonly List<GenepackCatalogEntry> _catalog;
     private readonly HashSet<int> _selectedOrders = new HashSet<int>();
+    private readonly HashSet<int> _dragSnapshot = new HashSet<int>();
     private readonly List<GenepackCatalogEntry> _visibleCache =
       new List<GenepackCatalogEntry>();
 
@@ -16,6 +17,10 @@ namespace GenerateGenesGizmo.Logic {
     private SortColumn _sortColumn = SortColumn.None;
     private SortDirection _sortDirection = SortDirection.None;
     private bool _viewDirty = true;
+    private bool _isDragSelecting;
+    private int _dragAnchorVisibleIndex = -1;
+    private int _dragLastVisibleIndex = -1;
+    private bool _dragTargetSelected;
 
     /// <summary>
     /// Initializes a new <see cref="GenepackListState"/> with the specified
@@ -57,6 +62,7 @@ namespace GenerateGenesGizmo.Logic {
 
           _searchQuery = normalized;
           _viewDirty = true;
+          ClearDragStateInternal();
         }
       }
     }
@@ -80,6 +86,17 @@ namespace GenerateGenesGizmo.Logic {
     }
 
     /// <summary>
+    /// Gets a value indicating whether a drag selection session is active.
+    /// </summary>
+    public bool IsDragSelecting {
+      get {
+        lock (_sync) {
+          return _isDragSelecting;
+        }
+      }
+    }
+
+    /// <summary>
     /// Gets the total number of selected entries, including entries hidden
     /// by the active search filter.
     /// </summary>
@@ -98,6 +115,7 @@ namespace GenerateGenesGizmo.Logic {
     /// <returns>Read-only list of currently visible entries.</returns>
     public IReadOnlyList<GenepackCatalogEntry> GetVisibleEntries() {
       lock (_sync) {
+        ClearDragStateInternal();
         RebuildVisibleCacheIfNeeded();
         return _visibleCache.AsReadOnly();
       }
@@ -114,6 +132,7 @@ namespace GenerateGenesGizmo.Logic {
       }
 
       lock (_sync) {
+        ClearDragStateInternal();
         RebuildVisibleCacheIfNeeded();
         dest.Clear();
         dest.AddRange(_visibleCache);
@@ -128,6 +147,7 @@ namespace GenerateGenesGizmo.Logic {
     /// <param name="column">Clicked column header.</param>
     public void CycleSort(SortColumn column) {
       lock (_sync) {
+        ClearDragStateInternal();
         if (column == SortColumn.None) {
           _sortColumn = SortColumn.None;
           _sortDirection = SortDirection.None;
@@ -200,26 +220,111 @@ namespace GenerateGenesGizmo.Logic {
       bool selected,
       int remainingCapacity) {
       lock (_sync) {
-        if (catalogOrder < 0 || catalogOrder >= _catalog.Count) {
+        return TrySetSelectedInternal(
+          catalogOrder,
+          selected,
+          remainingCapacity);
+      }
+    }
+
+    /// <summary>
+    /// Starts a contiguous drag selection session anchored at
+    /// <paramref name="visibleIndex"/>, toggling that row's selection state
+    /// as the target state for the drag range.
+    /// </summary>
+    /// <param name="visibleIndex">
+    /// Zero-based index in the currently visible list.
+    /// </param>
+    /// <param name="remainingCapacity">Remaining building slots.</param>
+    /// <returns>
+    /// <c>true</c> if <paramref name="visibleIndex"/> was valid and the
+    /// session started; otherwise <c>false</c>.
+    /// </returns>
+    public bool BeginDragSelection(
+      int visibleIndex,
+      int remainingCapacity) {
+      lock (_sync) {
+        RebuildVisibleCacheIfNeeded();
+        if (visibleIndex < 0 || visibleIndex >= _visibleCache.Count) {
+          ClearDragStateInternal();
           return false;
         }
 
-        if (!selected) {
-          _selectedOrders.Remove(catalogOrder);
-          return true;
+        _dragSnapshot.Clear();
+        foreach (int order in _selectedOrders) {
+          _dragSnapshot.Add(order);
         }
 
-        if (_selectedOrders.Contains(catalogOrder)) {
-          return true;
-        }
+        GenepackCatalogEntry anchor = _visibleCache[visibleIndex];
+        _dragTargetSelected = !_selectedOrders.Contains(anchor.CatalogOrder);
+        _dragAnchorVisibleIndex = visibleIndex;
+        _dragLastVisibleIndex = visibleIndex;
+        _isDragSelecting = true;
 
-        int limit = Math.Max(0, remainingCapacity);
-        if (_selectedOrders.Count >= limit) {
-          return false;
-        }
-
-        _selectedOrders.Add(catalogOrder);
+        TrySetSelectedInternal(
+          anchor.CatalogOrder,
+          _dragTargetSelected,
+          remainingCapacity);
         return true;
+      }
+    }
+
+    /// <summary>
+    /// Updates the active drag selection session to cover the contiguous
+    /// visible range from the anchor row to
+    /// <paramref name="currentVisibleIndex"/>, restoring pre-drag selections
+    /// outside that range while enforcing
+    /// <paramref name="remainingCapacity"/>.
+    /// </summary>
+    /// <param name="currentVisibleIndex">
+    /// Current zero-based index in the visible list under the pointer.
+    /// </param>
+    /// <param name="remainingCapacity">Remaining building slots.</param>
+    public void UpdateDragSelection(
+      int currentVisibleIndex,
+      int remainingCapacity) {
+      lock (_sync) {
+        if (!_isDragSelecting) {
+          return;
+        }
+
+        RebuildVisibleCacheIfNeeded();
+        if (currentVisibleIndex < 0 ||
+            currentVisibleIndex >= _visibleCache.Count) {
+          return;
+        }
+
+        if (currentVisibleIndex == _dragLastVisibleIndex) {
+          return;
+        }
+
+        _selectedOrders.Clear();
+        foreach (int order in _dragSnapshot) {
+          _selectedOrders.Add(order);
+        }
+
+        int step = currentVisibleIndex >= _dragAnchorVisibleIndex ? 1 : -1;
+        for (int i = _dragAnchorVisibleIndex; ; i += step) {
+          TrySetSelectedInternal(
+            _visibleCache[i].CatalogOrder,
+            _dragTargetSelected,
+            remainingCapacity);
+          if (i == currentVisibleIndex) {
+            break;
+          }
+        }
+
+        _dragLastVisibleIndex = currentVisibleIndex;
+      }
+    }
+
+    /// <summary>
+    /// Ends the active drag selection session and keeps the current
+    /// selections.
+    /// </summary>
+    public void EndDragSelection() {
+      lock (_sync) {
+        ClearDragStateInternal();
       }
     }
 
@@ -256,6 +361,7 @@ namespace GenerateGenesGizmo.Logic {
     public void ToggleSelectAll(int remainingCapacity) {
       int limit = Math.Max(0, remainingCapacity);
       lock (_sync) {
+        ClearDragStateInternal();
         RebuildVisibleCacheIfNeeded();
         int visibleSelected = CountVisibleSelected();
         bool allVisibleSelected =
@@ -329,6 +435,40 @@ namespace GenerateGenesGizmo.Logic {
         }
         return result;
       }
+    }
+
+    private bool TrySetSelectedInternal(
+      int catalogOrder,
+      bool selected,
+      int remainingCapacity) {
+      if (catalogOrder < 0 || catalogOrder >= _catalog.Count) {
+        return false;
+      }
+
+      if (!selected) {
+        _selectedOrders.Remove(catalogOrder);
+        return true;
+      }
+
+      if (_selectedOrders.Contains(catalogOrder)) {
+        return true;
+      }
+
+      int limit = Math.Max(0, remainingCapacity);
+      if (_selectedOrders.Count >= limit) {
+        return false;
+      }
+
+      _selectedOrders.Add(catalogOrder);
+      return true;
+    }
+
+    private void ClearDragStateInternal() {
+      _isDragSelecting = false;
+      _dragAnchorVisibleIndex = -1;
+      _dragLastVisibleIndex = -1;
+      _dragTargetSelected = false;
+      _dragSnapshot.Clear();
     }
 
     private int CountVisibleSelected() {

@@ -173,6 +173,131 @@ namespace GenerateGenesGizmo.Tests {
     }
 
     [Fact]
+    public void DragSelection_SelectsContiguousRange_AndRevertsWhenShrunk() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 10));
+      Assert.True(state.IsDragSelecting);
+      Assert.True(state.IsSelected(0));
+      Assert.Equal(1, state.SelectedCount);
+
+      state.UpdateDragSelection(2, remainingCapacity: 10);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.True(state.IsSelected(2));
+      Assert.False(state.IsSelected(3));
+
+      state.UpdateDragSelection(1, remainingCapacity: 10);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.False(state.IsSelected(2));
+      Assert.Equal(2, state.SelectedCount);
+
+      state.EndDragSelection();
+      Assert.False(state.IsDragSelecting);
+      Assert.Equal(2, state.SelectedCount);
+    }
+
+    [Fact]
+    public void DragSelection_UpwardDrag_PreservesPriorSelections() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      Assert.True(state.TrySetSelected(0, true, remainingCapacity: 10));
+
+      Assert.True(state.BeginDragSelection(3, remainingCapacity: 10));
+      state.UpdateDragSelection(1, remainingCapacity: 10);
+
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.True(state.IsSelected(2));
+      Assert.True(state.IsSelected(3));
+      Assert.Equal(4, state.SelectedCount);
+    }
+
+    [Fact]
+    public void DragSelection_StartingOnSelectedRow_DeselectsRange() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      state.ToggleSelectAll(remainingCapacity: 10);
+      Assert.Equal(4, state.SelectedCount);
+
+      Assert.True(state.BeginDragSelection(1, remainingCapacity: 10));
+      state.UpdateDragSelection(2, remainingCapacity: 10);
+
+      Assert.True(state.IsSelected(0));
+      Assert.False(state.IsSelected(1));
+      Assert.False(state.IsSelected(2));
+      Assert.True(state.IsSelected(3));
+
+      state.UpdateDragSelection(1, remainingCapacity: 10);
+      Assert.False(state.IsSelected(1));
+      Assert.True(state.IsSelected(2));
+    }
+
+    [Fact]
+    public void DragSelection_RespectsRemainingCapacity() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 2));
+      state.UpdateDragSelection(3, remainingCapacity: 2);
+
+      Assert.Equal(2, state.SelectedCount);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.False(state.IsSelected(2));
+      Assert.False(state.IsSelected(3));
+
+      state.EndDragSelection();
+
+      Assert.True(state.BeginDragSelection(2, remainingCapacity: 2));
+      state.UpdateDragSelection(3, remainingCapacity: 2);
+      Assert.Equal(2, state.SelectedCount);
+      Assert.False(state.IsSelected(2));
+      Assert.False(state.IsSelected(3));
+    }
+
+    [Fact]
+    public void DragSelection_UsesVisibleOrder_AndResetsOnSortOrSearch() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      Assert.True(state.TrySetSelected(0, true, remainingCapacity: 10));
+      state.CycleSort(SortColumn.Name);
+      // Sorted: [0]=Alpha(1), [1]=Beta(2), [2]=Gamma(3), [3]=Zeta(0)
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 10));
+      state.UpdateDragSelection(1, remainingCapacity: 10);
+
+      Assert.True(state.IsSelected(1));
+      Assert.True(state.IsSelected(2));
+      Assert.False(state.IsSelected(3));
+      Assert.True(state.IsSelected(0));
+
+      state.SearchQuery = "gamma";
+      Assert.False(state.IsDragSelecting);
+      Assert.Equal(3, state.SelectedCount);
+
+      // Filtered to Gamma(3); drag selects it while preserving hidden items.
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 10));
+      Assert.True(state.IsSelected(3));
+      Assert.Equal(4, state.SelectedCount);
+
+      state.CycleSort(SortColumn.Complexity);
+      Assert.False(state.IsDragSelecting);
+    }
+
+    [Fact]
+    public void DragSelection_InvalidIndices_AreHandledSafely() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.False(state.BeginDragSelection(-1, remainingCapacity: 4));
+      Assert.False(state.IsDragSelecting);
+      Assert.False(state.BeginDragSelection(4, remainingCapacity: 4));
+      Assert.False(state.IsDragSelecting);
+
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 4));
+      state.UpdateDragSelection(-1, remainingCapacity: 4);
+      state.UpdateDragSelection(99, remainingCapacity: 4);
+      Assert.Equal(1, state.SelectedCount);
+      Assert.True(state.IsSelected(0));
+    }
+
+    [Fact]
     public void ConcurrentOperations_RemainThreadSafe() {
       var state = new GenepackListState(CreateSampleCatalog());
       var buffer = new List<GenepackCatalogEntry>();
@@ -181,6 +306,9 @@ namespace GenerateGenesGizmo.Tests {
         state.SearchQuery = i % 3 == 0 ? "a" : string.Empty;
         state.CycleSort(SortColumn.Complexity);
         state.TrySetSelected(i % 4, i % 2 == 0, remainingCapacity: 2);
+        state.BeginDragSelection(i % 4, remainingCapacity: 2);
+        state.UpdateDragSelection((i + 1) % 4, remainingCapacity: 2);
+        state.EndDragSelection();
         _ = state.GetVisibleEntries();
         _ = state.GetHeaderSelectionState();
         _ = state.CanGenerate(2);
