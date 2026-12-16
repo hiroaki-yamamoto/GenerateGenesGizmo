@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <GGG_CreateGenepacks_Label>Create genepacks</GGG_CreateGenepacks_Label>
+  <GGG_CreateGenepacks_Desc>Open a window to generate selected genepacks into this container.</GGG_CreateGenepacks_Desc>
+  <GGG_ClearGenepacks_Label>Clear Gene Packs</GGG_ClearGenepacks_Label>
+  <GGG_ClearGenepacks_Desc>Delete all genepacks currently stored in this container.</GGG_ClearGenepacks_Desc>
+  <GGG_ClearGenepacks_Confirm>Are you sure you want to delete all genepacks?</GGG_ClearGenepacks_Confirm>
+  <GGG_Button_Generate>Generate</GGG_Button_Generate>
+  <GGG_Button_Cancel>Cancel</GGG_Button_Cancel>
+  <GGG_Button_OK>OK</GGG_Button_OK>
+  <GGG_Column_Name>Name</GGG_Column_Name>
+  <GGG_Column_Complexity>Complexity</GGG_Column_Complexity>
+  <GGG_Column_MetabolicEfficiency>Metabolic Efficiency</GGG_Column_MetabolicEfficiency>
+  <GGG_Header_SelectAll_Tooltip>Select or deselect all genepacks (up to remaining storage capacity).</GGG_Header_SelectAll_Tooltip>
+  <GGG_Status_SelectedCapacity>Selected: {0} / {1} remaining slots</GGG_Status_SelectedCapacity>
+  <GGG_Search_Tooltip>Filter genes by name.</GGG_Search_Tooltip>
+</LanguageData>

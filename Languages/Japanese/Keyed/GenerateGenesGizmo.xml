@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <GGG_CreateGenepacks_Label>ジーンパック生成</GGG_CreateGenepacks_Label>
+  <GGG_CreateGenepacks_Desc>選択したジーンパックを生成してこの設備に格納するウィンドウを開きます。</GGG_CreateGenepacks_Desc>
+  <GGG_ClearGenepacks_Label>ジーンパック全消去</GGG_ClearGenepacks_Label>
+  <GGG_ClearGenepacks_Desc>この設備に格納されているすべてのジーンパックを削除します。</GGG_ClearGenepacks_Desc>
+  <GGG_ClearGenepacks_Confirm>すべてのジーンパックを削除してもよろしいですか？</GGG_ClearGenepacks_Confirm>
+  <GGG_Button_Generate>生成</GGG_Button_Generate>
+  <GGG_Button_Cancel>キャンセル</GGG_Button_Cancel>
+  <GGG_Button_OK>OK</GGG_Button_OK>
+  <GGG_Column_Name>名前</GGG_Column_Name>
+  <GGG_Column_Complexity>複雑性</GGG_Column_Complexity>
+  <GGG_Column_MetabolicEfficiency>代謝効率</GGG_Column_MetabolicEfficiency>
+  <GGG_Header_SelectAll_Tooltip>すべてのジーンパックを選択または選択解除します（空き容量の上限まで）。</GGG_Header_SelectAll_Tooltip>
+  <GGG_Status_SelectedCapacity>選択中: {0} / 空き容量 {1}</GGG_Status_SelectedCapacity>
+  <GGG_Search_Tooltip>名前で遺伝子を絞り込みます。</GGG_Search_Tooltip>
+</LanguageData>

@@ -1,0 +1,193 @@
+using GenerateGenesGizmo.Logic;
+using Xunit;
+
+namespace GenerateGenesGizmo.Tests {
+  public sealed class GenepackListStateTests {
+    private static List<GenepackCatalogEntry> CreateSampleCatalog() {
+      return new List<GenepackCatalogEntry> {
+        new GenepackCatalogEntry(0, "Gene_Zeta", "Zeta Strength", 3, -2),
+        new GenepackCatalogEntry(1, "Gene_Alpha", "Alpha Speed", 1, 2),
+        new GenepackCatalogEntry(2, "Gene_Beta", "Beta Sight", 2, -1),
+        new GenepackCatalogEntry(3, "Gene_Gamma", "Gamma Armor", 2, 1),
+      };
+    }
+
+    [Fact]
+    public void SearchFilter_MatchesCaseInsensitively_AndRestoresFullList() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      state.SearchQuery = "alpha";
+      IReadOnlyList<GenepackCatalogEntry> filtered = state.GetVisibleEntries();
+      Assert.Single(filtered);
+      Assert.Equal("Gene_Alpha", filtered[0].Id);
+
+      state.SearchQuery = string.Empty;
+      Assert.Equal(4, state.GetVisibleEntries().Count);
+    }
+
+    [Fact]
+    public void SearchFilter_PreservesHiddenSelections() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.TrySetSelected(0, true, remainingCapacity: 4));
+      Assert.True(state.TrySetSelected(1, true, remainingCapacity: 4));
+
+      state.SearchQuery = "beta";
+      Assert.Single(state.GetVisibleEntries());
+      Assert.Equal(2, state.SelectedCount);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+
+      List<GenepackCatalogEntry> selected = state.GetSelectedEntries();
+      Assert.Equal(2, selected.Count);
+      Assert.Equal("Gene_Zeta", selected[0].Id);
+      Assert.Equal("Gene_Alpha", selected[1].Id);
+    }
+
+    [Fact]
+    public void CycleSort_FollowsNoneAscendingDescendingNone() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.Equal(SortColumn.None, state.SortColumn);
+      Assert.Equal(SortDirection.None, state.SortDirection);
+
+      state.CycleSort(SortColumn.Name);
+      Assert.Equal(SortColumn.Name, state.SortColumn);
+      Assert.Equal(SortDirection.Ascending, state.SortDirection);
+      Assert.Equal(
+        new[] { "Alpha Speed", "Beta Sight", "Gamma Armor", "Zeta Strength" },
+        state.GetVisibleEntries().Select(e => e.Label));
+
+      state.CycleSort(SortColumn.Name);
+      Assert.Equal(SortColumn.Name, state.SortColumn);
+      Assert.Equal(SortDirection.Descending, state.SortDirection);
+      Assert.Equal(
+        new[] { "Zeta Strength", "Gamma Armor", "Beta Sight", "Alpha Speed" },
+        state.GetVisibleEntries().Select(e => e.Label));
+
+      state.CycleSort(SortColumn.Name);
+      Assert.Equal(SortColumn.None, state.SortColumn);
+      Assert.Equal(SortDirection.None, state.SortDirection);
+      Assert.Equal(
+        new[] { "Zeta Strength", "Alpha Speed", "Beta Sight", "Gamma Armor" },
+        state.GetVisibleEntries().Select(e => e.Label));
+    }
+
+    [Fact]
+    public void CycleSort_SwitchingColumnsResetsToAscending() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      state.CycleSort(SortColumn.Name);
+      state.CycleSort(SortColumn.Name);
+      Assert.Equal(SortDirection.Descending, state.SortDirection);
+
+      state.CycleSort(SortColumn.Complexity);
+      Assert.Equal(SortColumn.Complexity, state.SortColumn);
+      Assert.Equal(SortDirection.Ascending, state.SortDirection);
+      Assert.Equal(
+        new[] { "Alpha Speed", "Beta Sight", "Gamma Armor", "Zeta Strength" },
+        state.GetVisibleEntries().Select(e => e.Label));
+
+      state.CycleSort(SortColumn.MetabolicEfficiency);
+      Assert.Equal(SortColumn.MetabolicEfficiency, state.SortColumn);
+      Assert.Equal(SortDirection.Ascending, state.SortDirection);
+      Assert.Equal(
+        new[] { -2, -1, 1, 2 },
+        state.GetVisibleEntries().Select(e => e.MetabolicEfficiency));
+    }
+
+    [Fact]
+    public void TrySetSelected_BlocksSelectionsPastRemainingCapacity() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.TrySetSelected(0, true, remainingCapacity: 2));
+      Assert.True(state.TrySetSelected(1, true, remainingCapacity: 2));
+      Assert.False(state.CanSelectMore(remainingCapacity: 2));
+      Assert.False(state.TrySetSelected(2, true, remainingCapacity: 2));
+      Assert.False(state.IsSelected(2));
+      Assert.Equal(2, state.SelectedCount);
+
+      Assert.True(state.TrySetSelected(0, false, remainingCapacity: 2));
+      Assert.True(state.CanSelectMore(remainingCapacity: 2));
+      Assert.True(state.TrySetSelected(2, true, remainingCapacity: 2));
+      Assert.True(state.IsSelected(2));
+    }
+
+    [Fact]
+    public void ZeroRemainingCapacity_BlocksCheckingAnyItem() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.False(state.CanSelectMore(remainingCapacity: 0));
+      Assert.False(state.TrySetSelected(0, true, remainingCapacity: 0));
+      Assert.Equal(0, state.SelectedCount);
+      Assert.False(state.CanGenerate(remainingCapacity: 0));
+    }
+
+    [Fact]
+    public void FailSafePredicate_DisablesGenerateWhenExceedingCapacity() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.TrySetSelected(0, true, remainingCapacity: 3));
+      Assert.True(state.TrySetSelected(1, true, remainingCapacity: 3));
+      Assert.True(state.TrySetSelected(2, true, remainingCapacity: 3));
+
+      Assert.False(state.ExceedsRemainingCapacity(remainingCapacity: 3));
+      Assert.True(state.CanGenerate(remainingCapacity: 3));
+
+      // Simulate building capacity shrinking while the dialog stays open.
+      Assert.True(state.ExceedsRemainingCapacity(remainingCapacity: 2));
+      Assert.False(state.CanGenerate(remainingCapacity: 2));
+    }
+
+    [Fact]
+    public void ToggleSelectAll_RespectsCapacityAndUpdatesHeaderState() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.Equal(
+        SelectionHeaderState.Unchecked,
+        state.GetHeaderSelectionState());
+
+      state.ToggleSelectAll(remainingCapacity: 2);
+      Assert.Equal(2, state.SelectedCount);
+      Assert.Equal(
+        SelectionHeaderState.Partial,
+        state.GetHeaderSelectionState());
+
+      state.ToggleSelectAll(remainingCapacity: 2);
+      Assert.Equal(0, state.SelectedCount);
+      Assert.Equal(
+        SelectionHeaderState.Unchecked,
+        state.GetHeaderSelectionState());
+
+      state.ToggleSelectAll(remainingCapacity: 10);
+      Assert.Equal(4, state.SelectedCount);
+      Assert.Equal(
+        SelectionHeaderState.Checked,
+        state.GetHeaderSelectionState());
+
+      state.ToggleSelectAll(remainingCapacity: 10);
+      Assert.Equal(0, state.SelectedCount);
+      Assert.Equal(
+        SelectionHeaderState.Unchecked,
+        state.GetHeaderSelectionState());
+    }
+
+    [Fact]
+    public void ConcurrentOperations_RemainThreadSafe() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      var buffer = new List<GenepackCatalogEntry>();
+
+      Parallel.For(0, 200, i => {
+        state.SearchQuery = i % 3 == 0 ? "a" : string.Empty;
+        state.CycleSort(SortColumn.Complexity);
+        state.TrySetSelected(i % 4, i % 2 == 0, remainingCapacity: 2);
+        _ = state.GetVisibleEntries();
+        _ = state.GetHeaderSelectionState();
+        _ = state.CanGenerate(2);
+      });
+
+      state.CopyVisibleEntriesTo(buffer);
+      Assert.True(state.SelectedCount <= 2);
+    }
+  }
+}
