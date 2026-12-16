@@ -14,28 +14,28 @@ namespace GenerateGenesGizmo.UI {
     private const float RowHeight = 32f;
     private const float HeaderHeight = 30f;
     private const float CheckboxSize = 24f;
-    private const float CheckboxColumnWidth = 44f;
-    private const float ComplexityColumnWidth = 105f;
-    private const float MetabolismColumnWidth = 155f;
+    private const float ScrollbarWidth = 16f;
     private const float FooterHeight = 38f;
+    private const float FooterButtonWidth = 140f;
+    private const float FooterButtonGap = 12f;
     private const float SearchRowHeight = 30f;
     private const float TitleRowHeight = 30f;
     private const float SectionGap = 8f;
     private const float SortIconSize = 14f;
     private const int TooltipSeed = 0x47474700;
 
+    private static readonly Color HeaderBackgroundColor =
+      new Color(0.18f, 0.18f, 0.18f, 0.85f);
+
     private readonly Building _building;
     private readonly IGenepackContainer _container;
     private readonly IReadOnlyList<GeneDef> _geneCatalog;
     private readonly GenepackListState _listState;
     private readonly QuickSearchWidget _searchWidget = new QuickSearchWidget();
-    private readonly List<GenepackCatalogEntry> _visibleRows =
-      new List<GenepackCatalogEntry>();
+    private readonly DragSelectionController _dragController =
+      new DragSelectionController();
 
     private Vector2 _scrollPosition;
-    private float _lastDragRepaintTime;
-    private int _activeDragControlId;
-    private bool _dragUsesHotControl;
 
     /// <summary>
     /// Initializes a new <see cref="Dialog_GenerateGenes"/> linked to
@@ -43,13 +43,18 @@ namespace GenerateGenesGizmo.UI {
     /// </summary>
     /// <param name="building">Target genepack container building.</param>
     /// <param name="container">Container adapter for storage queries.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="building"/> or
+    /// <paramref name="container"/> is <c>null</c>.
+    /// </exception>
     public Dialog_GenerateGenes(
       Building building,
       IGenepackContainer container) {
-      _building = building
-        ?? throw new ArgumentNullException(nameof(building));
-      _container = container
-        ?? throw new ArgumentNullException(nameof(container));
+      ArgumentNullException.ThrowIfNull(building);
+      ArgumentNullException.ThrowIfNull(container);
+
+      _building = building;
+      _container = container;
       _listState = new GenepackListState(
         GenepackSpawnerService.BuildCatalogEntries(out _geneCatalog));
 
@@ -64,35 +69,25 @@ namespace GenerateGenesGizmo.UI {
 
     /// <inheritdoc />
     public override void PostClose() {
-      EndDragSelection();
+      _dragController.End(_listState);
       base.PostClose();
     }
 
     /// <inheritdoc />
     public override void DoWindowContents(Rect inRect) {
       if (!_container.IsValid) {
-        EndDragSelection();
+        _dragController.End(_listState);
         Close();
         return;
       }
 
       int dragControlId = GUIUtility.GetControlID(FocusType.Passive);
-      Event ev = Event.current;
-      if (_listState.IsDragSelecting) {
-        if (ShouldEndDragSelection(ev)) {
-          EndDragSelection();
-          if (ev.type == EventType.MouseUp) {
-            ev.Use();
-          }
-        } else if (_dragUsesHotControl
-          && GUIUtility.hotControl != _activeDragControlId) {
-          EndDragSelection();
-        }
-      }
+      _dragController.HandlePreLayout(_listState, Event.current);
 
       int remainingCapacity = _container.RemainingCapacity;
-      _listState.CopyVisibleEntriesTo(_visibleRows);
-      _searchWidget.noResultsMatched = _visibleRows.Count == 0
+      IReadOnlyList<GenepackCatalogEntry> visibleRows =
+        _listState.GetVisibleEntries();
+      _searchWidget.noResultsMatched = visibleRows.Count == 0
         && !string.IsNullOrEmpty(_listState.SearchQuery);
 
       float curY = inRect.y;
@@ -112,7 +107,7 @@ namespace GenerateGenesGizmo.UI {
         curY,
         inRect.width,
         Mathf.Max(60f, tableHeight));
-      DrawTable(tableRect, remainingCapacity, dragControlId);
+      DrawTable(tableRect, visibleRows, remainingCapacity, dragControlId);
 
       Rect footerRect = new Rect(
         inRect.x,
@@ -154,6 +149,7 @@ namespace GenerateGenesGizmo.UI {
 
     private void DrawTable(
       Rect rect,
+      IReadOnlyList<GenepackCatalogEntry> visibleRows,
       int remainingCapacity,
       int dragControlId) {
       Widgets.DrawMenuSection(rect);
@@ -163,7 +159,22 @@ namespace GenerateGenesGizmo.UI {
         rect.y + 1f,
         rect.width - 2f,
         HeaderHeight);
-      DrawHeaderRow(headerRect, remainingCapacity);
+      Rect listOutRect = new Rect(
+        rect.x + 1f,
+        headerRect.yMax + 1f,
+        rect.width - 2f,
+        Mathf.Max(0f, rect.yMax - headerRect.yMax - 2f));
+
+      float totalContentHeight = visibleRows.Count * RowHeight;
+      bool hasScrollbar = totalContentHeight > listOutRect.height;
+      float viewWidth = hasScrollbar
+        ? Math.Max(0f, listOutRect.width - ScrollbarWidth)
+        : listOutRect.width;
+
+      TableColumnLayout headerColumns = TableColumnLayout.Compute(
+        headerRect.x,
+        viewWidth);
+      DrawHeaderRow(headerRect, headerColumns, remainingCapacity);
 
       Widgets.DrawLineHorizontal(
         rect.x + 1f,
@@ -171,92 +182,89 @@ namespace GenerateGenesGizmo.UI {
         rect.width - 2f,
         Widgets.SeparatorLineColor);
 
-      Rect listOutRect = new Rect(
-        rect.x + 1f,
-        headerRect.yMax + 1f,
-        rect.width - 2f,
-        Mathf.Max(0f, rect.yMax - headerRect.yMax - 2f));
-
-      float totalContentHeight = _visibleRows.Count * RowHeight;
-      float viewWidth = totalContentHeight > listOutRect.height
-        ? listOutRect.width - 16f
-        : listOutRect.width;
       Rect viewRect = new Rect(0f, 0f, viewWidth, totalContentHeight);
 
-      HandleListDragSelection(
+      _dragController.HandleListEvents(
+        _listState,
         listOutRect,
         viewWidth,
         totalContentHeight,
+        RowHeight,
+        visibleRows.Count,
         remainingCapacity,
-        dragControlId);
+        dragControlId,
+        ref _scrollPosition,
+        PlaySelectionSound);
 
       bool mouseInViewport = Mouse.IsOver(listOutRect);
+      TableColumnLayout rowColumns = TableColumnLayout.Compute(0f, viewWidth);
 
       Widgets.BeginScrollView(listOutRect, ref _scrollPosition, viewRect);
       try {
-        float minVisibleY = _scrollPosition.y;
-        float maxVisibleY = _scrollPosition.y + listOutRect.height;
+        if (visibleRows.Count > 0) {
+          float minVisibleY = _scrollPosition.y;
+          float maxVisibleY = _scrollPosition.y + listOutRect.height;
+          int firstVisible = Math.Max(
+            0,
+            (int)Math.Floor(minVisibleY / RowHeight));
+          int lastVisible = Math.Min(
+            visibleRows.Count - 1,
+            (int)Math.Ceiling(maxVisibleY / RowHeight));
 
-        for (int i = 0; i < _visibleRows.Count; i++) {
-          float rowTop = i * RowHeight;
-          if (rowTop + RowHeight < minVisibleY) {
-            continue;
+          for (int i = firstVisible; i <= lastVisible; i++) {
+            float rowTop = i * RowHeight;
+            Rect rowRect = new Rect(0f, rowTop, viewWidth, RowHeight);
+            DrawRow(
+              rowRect,
+              rowColumns,
+              visibleRows[i],
+              i,
+              remainingCapacity,
+              mouseInViewport);
           }
-          if (rowTop > maxVisibleY) {
-            break;
-          }
-
-          Rect rowRect = new Rect(0f, rowTop, viewWidth, RowHeight);
-          DrawRow(
-            rowRect,
-            _visibleRows[i],
-            i,
-            remainingCapacity,
-            mouseInViewport);
         }
       } finally {
         Widgets.EndScrollView();
       }
     }
 
-    private void DrawHeaderRow(Rect rect, int remainingCapacity) {
-      Widgets.DrawBoxSolid(rect, new Color(0.18f, 0.18f, 0.18f, 0.85f));
-
-      float scrollbarReserve = _visibleRows.Count * RowHeight > 300f
-        ? 16f
-        : 0f;
-      float contentWidth = Math.Max(0f, rect.width - scrollbarReserve);
-      ComputeColumnBounds(
-        rect.x,
-        contentWidth,
-        out float nameX,
-        out float nameW,
-        out float cpxX,
-        out float cpxW,
-        out float metX,
-        out float metW,
-        out float chkX,
-        out float chkW);
+    private void DrawHeaderRow(
+      Rect rect,
+      TableColumnLayout columns,
+      int remainingCapacity) {
+      Widgets.DrawBoxSolid(rect, HeaderBackgroundColor);
 
       DrawSortableHeader(
-        new Rect(nameX, rect.y, nameW, rect.height),
+        new Rect(columns.NameX, rect.y, columns.NameWidth, rect.height),
         "GGG_Column_Name".Translate(),
         SortColumn.Name,
         TextAnchor.MiddleLeft);
 
       DrawSortableHeader(
-        new Rect(cpxX, rect.y, cpxW, rect.height),
+        new Rect(
+          columns.ComplexityX,
+          rect.y,
+          columns.ComplexityWidth,
+          rect.height),
         "GGG_Column_Complexity".Translate(),
         SortColumn.Complexity,
         TextAnchor.MiddleCenter);
 
       DrawSortableHeader(
-        new Rect(metX, rect.y, metW, rect.height),
+        new Rect(
+          columns.MetabolismX,
+          rect.y,
+          columns.MetabolismWidth,
+          rect.height),
         "GGG_Column_MetabolicEfficiency".Translate(),
         SortColumn.MetabolicEfficiency,
         TextAnchor.MiddleCenter);
 
-      Rect chkCell = new Rect(chkX, rect.y, chkW, rect.height);
+      Rect chkCell = new Rect(
+        columns.CheckboxX,
+        rect.y,
+        columns.CheckboxWidth,
+        rect.height);
       Rect chkRect = new Rect(
         chkCell.x + (chkCell.width - CheckboxSize) * 0.5f,
         chkCell.y + (chkCell.height - CheckboxSize) * 0.5f,
@@ -317,6 +325,7 @@ namespace GenerateGenesGizmo.UI {
 
     private void DrawRow(
       Rect rowRect,
+      TableColumnLayout columns,
       GenepackCatalogEntry entry,
       int visibleIndex,
       int remainingCapacity,
@@ -329,34 +338,22 @@ namespace GenerateGenesGizmo.UI {
         Widgets.DrawHighlightIfMouseover(rowRect);
       }
 
-      ComputeColumnBounds(
-        rowRect.x,
-        rowRect.width,
-        out float nameX,
-        out float nameW,
-        out float cpxX,
-        out float cpxW,
-        out float metX,
-        out float metW,
-        out float chkX,
-        out float chkW);
-
       GeneDef? geneDef = TryGetGeneDef(entry.CatalogOrder);
       float iconSize = RowHeight - 6f;
       if (geneDef != null) {
         Rect iconRect = new Rect(
-          nameX + 6f,
+          columns.NameX + 6f,
           rowRect.y + 3f,
           iconSize,
           iconSize);
         Widgets.DefIcon(iconRect, geneDef);
       }
 
-      float textX = nameX + iconSize + 12f;
+      float textX = columns.NameX + iconSize + 12f;
       Rect nameRect = new Rect(
         textX,
         rowRect.y,
-        Mathf.Max(0f, nameX + nameW - textX - 4f),
+        Mathf.Max(0f, columns.NameX + columns.NameWidth - textX - 4f),
         rowRect.height);
 
       Text.Font = GameFont.Small;
@@ -365,18 +362,30 @@ namespace GenerateGenesGizmo.UI {
 
       Text.Anchor = TextAnchor.MiddleCenter;
       Widgets.Label(
-        new Rect(cpxX, rowRect.y, cpxW, rowRect.height),
-        entry.Complexity.ToString());
+        new Rect(
+          columns.ComplexityX,
+          rowRect.y,
+          columns.ComplexityWidth,
+          rowRect.height),
+        entry.ComplexityText);
       Widgets.Label(
-        new Rect(metX, rowRect.y, metW, rowRect.height),
-        FormatMetabolicEfficiency(entry.MetabolicEfficiency));
+        new Rect(
+          columns.MetabolismX,
+          rowRect.y,
+          columns.MetabolismWidth,
+          rowRect.height),
+        entry.MetabolicEfficiencyText);
       Text.Anchor = TextAnchor.UpperLeft;
 
       bool isSelected = _listState.IsSelected(entry.CatalogOrder);
       bool checkboxDisabled =
         !isSelected && !_listState.CanSelectMore(remainingCapacity);
 
-      Rect chkCell = new Rect(chkX, rowRect.y, chkW, rowRect.height);
+      Rect chkCell = new Rect(
+        columns.CheckboxX,
+        rowRect.y,
+        columns.CheckboxWidth,
+        rowRect.height);
       float chkTopLeftX = chkCell.x + (chkCell.width - CheckboxSize) * 0.5f;
       float chkTopLeftY = chkCell.y + (chkCell.height - CheckboxSize) * 0.5f;
 
@@ -398,135 +407,16 @@ namespace GenerateGenesGizmo.UI {
       }
     }
 
-    private void HandleListDragSelection(
-      Rect listOutRect,
-      float viewWidth,
-      float totalContentHeight,
-      int remainingCapacity,
-      int dragControlId) {
-      if (_visibleRows.Count == 0) {
-        EndDragSelection();
-        return;
-      }
-
-      Event ev = Event.current;
-      Rect listContentRect = new Rect(
-        listOutRect.x,
-        listOutRect.y,
-        viewWidth,
-        listOutRect.height);
-
-      if (ev.type == EventType.MouseDown && ev.button == 0) {
-        if (listContentRect.Contains(ev.mousePosition)
-          && DragSelectionMath.TryGetRowIndexAtY(
-            ev.mousePosition.y,
-            listOutRect.y,
-            listOutRect.height,
-            _scrollPosition.y,
-            RowHeight,
-            _visibleRows.Count,
-            out int rowIndex)) {
-          _listState.BeginDragSelection(
-            rowIndex,
-            remainingCapacity,
-            out SelectionChange selectionChange);
-          PlaySelectionSound(selectionChange);
-          _lastDragRepaintTime = Time.realtimeSinceStartup;
-          GUIUtility.hotControl = dragControlId;
-          _activeDragControlId = dragControlId;
-          _dragUsesHotControl = dragControlId != 0
-            && GUIUtility.hotControl == dragControlId;
-          ev.Use();
-          return;
-        }
-
-        EndDragSelection();
-        return;
-      }
-
-      if (!_listState.IsDragSelecting) {
-        return;
-      }
-
-      if (ShouldEndDragSelection(ev)) {
-        EndDragSelection();
-        if (ev.type == EventType.MouseUp) {
-          ev.Use();
-        }
-        return;
-      }
-
-      if (ev.type == EventType.Repaint) {
-        float maxScrollY = Mathf.Max(
-          0f,
-          totalContentHeight - listOutRect.height);
-        float now = Time.realtimeSinceStartup;
-        float dt = _lastDragRepaintTime > 0f
-          ? Mathf.Clamp(now - _lastDragRepaintTime, 0f, 0.1f)
-          : 0f;
-        _lastDragRepaintTime = now;
-
-        if (maxScrollY > 0f && dt > 0f) {
-          _scrollPosition.y = DragSelectionMath.ComputeAutoScrollY(
-            ev.mousePosition.y,
-            listOutRect.y,
-            listOutRect.yMax,
-            _scrollPosition.y,
-            maxScrollY,
-            dt);
-        }
-      }
-
-      if ((ev.type == EventType.MouseDrag && ev.button == 0)
-        || ev.type == EventType.Repaint) {
-        int rowIndex = DragSelectionMath.ClampRowIndexForDrag(
-          ev.mousePosition.y,
-          listOutRect.y,
-          listOutRect.height,
-          _scrollPosition.y,
-          RowHeight,
-          _visibleRows.Count);
-        if (rowIndex >= 0) {
-          PlaySelectionSound(
-            _listState.UpdateDragSelection(rowIndex, remainingCapacity));
-        }
-
-        if (ev.type == EventType.MouseDrag && ev.button == 0) {
-          ev.Use();
-        }
-      }
-    }
-
-    private static bool ShouldEndDragSelection(Event ev) {
-      return (ev.rawType == EventType.MouseUp
-          || ev.type == EventType.MouseUp)
-        && ev.button == 0;
-    }
-
-    private void EndDragSelection() {
-      if (_dragUsesHotControl
-        && GUIUtility.hotControl == _activeDragControlId) {
-        GUIUtility.hotControl = 0;
-      }
-      _activeDragControlId = 0;
-      _dragUsesHotControl = false;
-      _lastDragRepaintTime = 0f;
-      _listState.EndDragSelection();
-    }
-
     private void DrawFooterButtons(Rect rect, int remainingCapacity) {
-      float buttonWidth = 140f;
-      float gap = 12f;
-
       Rect cancelRect = new Rect(
-        rect.xMax - buttonWidth,
+        rect.xMax - FooterButtonWidth,
         rect.y,
-        buttonWidth,
+        FooterButtonWidth,
         rect.height);
       Rect generateRect = new Rect(
-        cancelRect.x - gap - buttonWidth,
+        cancelRect.x - FooterButtonGap - FooterButtonWidth,
         rect.y,
-        buttonWidth,
+        FooterButtonWidth,
         rect.height);
 
       bool canGenerate = _listState.CanGenerate(remainingCapacity);
@@ -575,33 +465,6 @@ namespace GenerateGenesGizmo.UI {
         default:
           return Widgets.CheckboxOffTex;
       }
-    }
-
-    private static void ComputeColumnBounds(
-      float startX,
-      float totalWidth,
-      out float nameX,
-      out float nameW,
-      out float cpxX,
-      out float cpxW,
-      out float metX,
-      out float metW,
-      out float chkX,
-      out float chkW) {
-      chkW = CheckboxColumnWidth;
-      metW = MetabolismColumnWidth;
-      cpxW = ComplexityColumnWidth;
-      float fixedSum = chkW + metW + cpxW;
-      nameW = Mathf.Max(120f, totalWidth - fixedSum);
-
-      nameX = startX;
-      cpxX = nameX + nameW;
-      metX = cpxX + cpxW;
-      chkX = metX + metW;
-    }
-
-    private static string FormatMetabolicEfficiency(int value) {
-      return value > 0 ? $"+{value}" : value.ToString();
     }
 
     private GeneDef? TryGetGeneDef(int catalogOrder) {

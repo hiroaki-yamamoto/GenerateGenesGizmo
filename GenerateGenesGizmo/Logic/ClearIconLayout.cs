@@ -20,7 +20,9 @@ namespace GenerateGenesGizmo.Logic {
     /// <param name="y">Base icon Y coordinate.</param>
     /// <param name="width">Base icon width.</param>
     /// <param name="height">Base icon height.</param>
-    /// <param name="scale">Overlay scale factor in (0, 1].</param>
+    /// <param name="scale">
+    /// Overlay scale factor clamped to <c>[0.1, 1.0]</c>.
+    /// </param>
     /// <param name="inset">Inset margin from the upper-right corner.</param>
     /// <returns>
     /// Tuple containing overlay X, Y, and square side length.

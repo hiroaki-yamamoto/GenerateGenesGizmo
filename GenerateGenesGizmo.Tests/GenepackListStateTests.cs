@@ -491,5 +491,117 @@ namespace GenerateGenesGizmo.Tests {
         SelectionChange.Deselected,
         state.ToggleSelectAll(remainingCapacity: 10));
     }
+
+    [Fact]
+    public void GetVisibleEntries_ReturnsImmutableSnapshotAcrossMutations() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      IReadOnlyList<GenepackCatalogEntry> initialSnapshot =
+        state.GetVisibleEntries();
+      Assert.Equal(4, initialSnapshot.Count);
+
+      state.SearchQuery = "alpha";
+      IReadOnlyList<GenepackCatalogEntry> filteredSnapshot =
+        state.GetVisibleEntries();
+
+      // Prior snapshot must remain completely unchanged after query change.
+      Assert.Equal(4, initialSnapshot.Count);
+      Assert.Equal("Gene_Zeta", initialSnapshot[0].Id);
+      Assert.Single(filteredSnapshot);
+      Assert.Equal("Gene_Alpha", filteredSnapshot[0].Id);
+
+      // Repeated reads without dirtying return the same cached snapshot.
+      Assert.Same(filteredSnapshot, state.GetVisibleEntries());
+    }
+
+    [Fact]
+    public void DragSelection_MidDragCapacityChange_RecomputesRange() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 2));
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(2, remainingCapacity: 2));
+      Assert.Equal(2, state.SelectedCount);
+      Assert.False(state.IsSelected(2));
+
+      // Capacity expands mid-drag while extending to row 3.
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(3, remainingCapacity: 4));
+      Assert.Equal(4, state.SelectedCount);
+      Assert.True(state.IsSelected(2));
+      Assert.True(state.IsSelected(3));
+
+      // Capacity shrinks mid-drag while moving back to row 2.
+      Assert.Equal(
+        SelectionChange.Deselected,
+        state.UpdateDragSelection(2, remainingCapacity: 1));
+      Assert.Equal(1, state.SelectedCount);
+      Assert.True(state.IsSelected(0));
+      Assert.False(state.IsSelected(1));
+      Assert.False(state.IsSelected(2));
+    }
+
+    [Fact]
+    public void HeaderSelectionState_UpdatesAcrossSearchAndHiddenSelection() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.Equal(
+        SelectionHeaderState.Unchecked,
+        state.GetHeaderSelectionState());
+
+      Assert.True(state.TrySetSelected(1, true, remainingCapacity: 4));
+      Assert.Equal(
+        SelectionHeaderState.Partial,
+        state.GetHeaderSelectionState());
+
+      state.SearchQuery = "alpha";
+      Assert.Equal(
+        SelectionHeaderState.Checked,
+        state.GetHeaderSelectionState());
+
+      state.SearchQuery = "nonexistent";
+      Assert.Equal(
+        SelectionHeaderState.Partial,
+        state.GetHeaderSelectionState());
+
+      state.SearchQuery = string.Empty;
+      Assert.Equal(
+        SelectionHeaderState.Partial,
+        state.GetHeaderSelectionState());
+    }
+
+    [Fact]
+    public void CatalogEntry_PreformatsComplexityAndMetabolicEfficiency() {
+      var positive = new GenepackCatalogEntry(0, "g1", "Pos", 3, 2);
+      var zero = new GenepackCatalogEntry(1, "g2", "Zero", 0, 0);
+      var negative = new GenepackCatalogEntry(2, "g3", "Neg", 1, -4);
+
+      Assert.Equal("3", positive.ComplexityText);
+      Assert.Equal("+2", positive.MetabolicEfficiencyText);
+      Assert.Equal("0", zero.ComplexityText);
+      Assert.Equal("0", zero.MetabolicEfficiencyText);
+      Assert.Equal("1", negative.ComplexityText);
+      Assert.Equal("-4", negative.MetabolicEfficiencyText);
+    }
+
+    [Fact]
+    public void ConcurrentSnapshotReads_RemainStableDuringMutations() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Parallel.For(0, 200, i => {
+        if (i % 2 == 0) {
+          state.SearchQuery = i % 4 == 0 ? "a" : string.Empty;
+          state.CycleSort(SortColumn.Name);
+        } else {
+          IReadOnlyList<GenepackCatalogEntry> snap = state.GetVisibleEntries();
+          int count = snap.Count;
+          for (int j = 0; j < count; j++) {
+            Assert.NotNull(snap[j]);
+          }
+        }
+      });
+    }
   }
 }

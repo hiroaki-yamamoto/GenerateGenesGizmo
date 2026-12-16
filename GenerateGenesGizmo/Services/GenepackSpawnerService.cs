@@ -50,25 +50,23 @@ namespace GenerateGenesGizmo.Services {
     /// <param name="building">Target building owning the container.</param>
     /// <param name="container">Container storage adapter.</param>
     /// <returns>Summary of stored and scattered counts.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when any parameter is <c>null</c>.
+    /// </exception>
     public static SpawnResult SpawnGenepacks(
       IReadOnlyList<GenepackCatalogEntry> selectedEntries,
       IReadOnlyList<GeneDef> geneCatalog,
       Building building,
       IGenepackContainer container) {
-      if (selectedEntries == null) {
-        throw new ArgumentNullException(nameof(selectedEntries));
-      }
-      if (geneCatalog == null) {
-        throw new ArgumentNullException(nameof(geneCatalog));
-      }
-      if (building == null) {
-        throw new ArgumentNullException(nameof(building));
-      }
-      if (container == null) {
-        throw new ArgumentNullException(nameof(container));
-      }
+      ArgumentNullException.ThrowIfNull(selectedEntries);
+      ArgumentNullException.ThrowIfNull(geneCatalog);
+      ArgumentNullException.ThrowIfNull(building);
+      ArgumentNullException.ThrowIfNull(container);
 
-      if (!container.IsValid || building.Destroyed || !building.Spawned) {
+      if (selectedEntries.Count == 0
+        || !container.IsValid
+        || building.Destroyed
+        || !building.Spawned) {
         return new SpawnResult(0, 0);
       }
 
@@ -77,7 +75,15 @@ namespace GenerateGenesGizmo.Services {
         return new SpawnResult(0, 0);
       }
 
-      var spawnedPacks = new List<Genepack>(selectedEntries.Count);
+      return GenepackSpawnCoordinator.Execute(
+        CreateGenepacks(selectedEntries, geneCatalog),
+        container.TryStore,
+        pack => ScatterNearBuilding(pack, building.Position, map));
+    }
+
+    private static IEnumerable<Genepack> CreateGenepacks(
+      IReadOnlyList<GenepackCatalogEntry> selectedEntries,
+      IReadOnlyList<GeneDef> geneCatalog) {
       for (int i = 0; i < selectedEntries.Count; i++) {
         int order = selectedEntries[i].CatalogOrder;
         if (order < 0 || order >= geneCatalog.Count) {
@@ -87,14 +93,9 @@ namespace GenerateGenesGizmo.Services {
         GeneDef geneDef = geneCatalog[order];
         if (ThingMaker.MakeThing(ThingDefOf.Genepack) is Genepack pack) {
           pack.Initialize(new List<GeneDef> { geneDef });
-          spawnedPacks.Add(pack);
+          yield return pack;
         }
       }
-
-      return GenepackSpawnCoordinator.Execute(
-        spawnedPacks,
-        container.TryStore,
-        pack => ScatterNearBuilding(pack, building.Position, map));
     }
 
     private static void ScatterNearBuilding(

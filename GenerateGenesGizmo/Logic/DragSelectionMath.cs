@@ -12,6 +12,21 @@ namespace GenerateGenesGizmo.Logic {
     /// <paramref name="mouseY"/> when it lies within the viewport and over an
     /// existing row.
     /// </summary>
+    /// <param name="mouseY">Pointer Y coordinate in GUI space.</param>
+    /// <param name="viewportTop">
+    /// Top Y coordinate of the scroll viewport.
+    /// </param>
+    /// <param name="viewportHeight">Height of the scroll viewport.</param>
+    /// <param name="scrollY">Current vertical scroll offset.</param>
+    /// <param name="rowHeight">Height of a single list row.</param>
+    /// <param name="rowCount">Total number of visible rows.</param>
+    /// <param name="rowIndex">
+    /// Resolved zero-based row index, or <c>-1</c> if out of bounds.
+    /// </param>
+    /// <returns>
+    /// <c>true</c> if <paramref name="mouseY"/> hits an existing visible row;
+    /// otherwise <c>false</c>.
+    /// </returns>
     public static bool TryGetRowIndexAtY(
       float mouseY,
       float viewportTop,
@@ -43,6 +58,17 @@ namespace GenerateGenesGizmo.Logic {
     /// Computes the clamped zero-based visible row index during an active
     /// drag session, clamping <paramref name="mouseY"/> to viewport bounds.
     /// </summary>
+    /// <param name="mouseY">Pointer Y coordinate in GUI space.</param>
+    /// <param name="viewportTop">
+    /// Top Y coordinate of the scroll viewport.
+    /// </param>
+    /// <param name="viewportHeight">Height of the scroll viewport.</param>
+    /// <param name="scrollY">Current vertical scroll offset.</param>
+    /// <param name="rowHeight">Height of a single list row.</param>
+    /// <param name="rowCount">Total number of visible rows.</param>
+    /// <returns>
+    /// Clamped zero-based row index, or <c>-1</c> when no rows are available.
+    /// </returns>
     public static int ClampRowIndexForDrag(
       float mouseY,
       float viewportTop,
@@ -68,6 +94,19 @@ namespace GenerateGenesGizmo.Logic {
     /// above <paramref name="viewportTop"/> or below
     /// <paramref name="viewportBottom"/>.
     /// </summary>
+    /// <param name="mouseY">Pointer Y coordinate in GUI space.</param>
+    /// <param name="viewportTop">
+    /// Top Y coordinate of the scroll viewport.
+    /// </param>
+    /// <param name="viewportBottom">
+    /// Bottom Y coordinate of the scroll viewport.
+    /// </param>
+    /// <param name="scrollY">Current vertical scroll offset.</param>
+    /// <param name="maxScrollY">Maximum valid vertical scroll offset.</param>
+    /// <param name="dt">Elapsed frame time in seconds.</param>
+    /// <returns>
+    /// Updated vertical scroll offset clamped to valid bounds.
+    /// </returns>
     public static float ComputeAutoScrollY(
       float mouseY,
       float viewportTop,

@@ -7,6 +7,10 @@ namespace GenerateGenesGizmo.UI {
   /// a Gizmo icon rectangle.
   /// </summary>
   public static class ClearIconRenderer {
+    private static readonly Color DisabledOverlayTint =
+      new Color(0.65f, 0.65f, 0.65f, 0.7f);
+    private const float LowLightAlphaFactor = 0.6f;
+
     /// <summary>
     /// Draws <paramref name="overlayTex"/> in the upper-right corner of
     /// <paramref name="iconRect"/> while preserving <see cref="GUI.color"/>.
@@ -39,16 +43,17 @@ namespace GenerateGenesGizmo.UI {
       }
 
       Color prevColor = GUI.color;
-      Color overlayColor = disabled
-        ? new Color(0.65f, 0.65f, 0.65f, 0.7f)
-        : Color.white;
+      Color overlayColor = disabled ? DisabledOverlayTint : Color.white;
       if (lowLight) {
-        overlayColor.a *= 0.6f;
+        overlayColor.a *= LowLightAlphaFactor;
       }
 
-      GUI.color = overlayColor;
-      GUI.DrawTexture(new Rect(x, y, size, size), overlayTex);
-      GUI.color = prevColor;
+      try {
+        GUI.color = overlayColor;
+        GUI.DrawTexture(new Rect(x, y, size, size), overlayTex);
+      } finally {
+        GUI.color = prevColor;
+      }
     }
   }
 }

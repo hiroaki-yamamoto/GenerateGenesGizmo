@@ -33,15 +33,9 @@ namespace GenerateGenesGizmo.Logic {
       IEnumerable<TItem> items,
       Func<TItem, bool> tryStore,
       Action<TItem> scatter) where TItem : class {
-      if (items == null) {
-        throw new ArgumentNullException(nameof(items));
-      }
-      if (tryStore == null) {
-        throw new ArgumentNullException(nameof(tryStore));
-      }
-      if (scatter == null) {
-        throw new ArgumentNullException(nameof(scatter));
-      }
+      ArgumentNullException.ThrowIfNull(items);
+      ArgumentNullException.ThrowIfNull(tryStore);
+      ArgumentNullException.ThrowIfNull(scatter);
 
       int stored = 0;
       int scattered = 0;
