@@ -3,6 +3,7 @@ using GenerateGenesGizmo.Services;
 using RimWorld;
 using UnityEngine;
 using Verse;
+using Verse.Sound;
 
 namespace GenerateGenesGizmo.UI {
   /// <summary>
@@ -33,6 +34,8 @@ namespace GenerateGenesGizmo.UI {
 
     private Vector2 _scrollPosition;
     private float _lastDragRepaintTime;
+    private int _activeDragControlId;
+    private bool _dragUsesHotControl;
 
     /// <summary>
     /// Initializes a new <see cref="Dialog_GenerateGenes"/> linked to
@@ -60,6 +63,12 @@ namespace GenerateGenesGizmo.UI {
     public override Vector2 InitialSize => new Vector2(740f, 640f);
 
     /// <inheritdoc />
+    public override void PostClose() {
+      EndDragSelection();
+      base.PostClose();
+    }
+
+    /// <inheritdoc />
     public override void DoWindowContents(Rect inRect) {
       if (!_container.IsValid) {
         EndDragSelection();
@@ -67,11 +76,18 @@ namespace GenerateGenesGizmo.UI {
         return;
       }
 
+      int dragControlId = GUIUtility.GetControlID(FocusType.Passive);
       Event ev = Event.current;
-      if (_listState.IsDragSelecting
-        && ev.rawType == EventType.MouseUp
-        && ev.button == 0) {
-        EndDragSelection();
+      if (_listState.IsDragSelecting) {
+        if (ShouldEndDragSelection(ev)) {
+          EndDragSelection();
+          if (ev.type == EventType.MouseUp) {
+            ev.Use();
+          }
+        } else if (_dragUsesHotControl
+          && GUIUtility.hotControl != _activeDragControlId) {
+          EndDragSelection();
+        }
       }
 
       int remainingCapacity = _container.RemainingCapacity;
@@ -96,7 +112,7 @@ namespace GenerateGenesGizmo.UI {
         curY,
         inRect.width,
         Mathf.Max(60f, tableHeight));
-      DrawTable(tableRect, remainingCapacity);
+      DrawTable(tableRect, remainingCapacity, dragControlId);
 
       Rect footerRect = new Rect(
         inRect.x,
@@ -136,7 +152,10 @@ namespace GenerateGenesGizmo.UI {
       }
     }
 
-    private void DrawTable(Rect rect, int remainingCapacity) {
+    private void DrawTable(
+      Rect rect,
+      int remainingCapacity,
+      int dragControlId) {
       Widgets.DrawMenuSection(rect);
 
       Rect headerRect = new Rect(
@@ -168,7 +187,8 @@ namespace GenerateGenesGizmo.UI {
         listOutRect,
         viewWidth,
         totalContentHeight,
-        remainingCapacity);
+        remainingCapacity,
+        dragControlId);
 
       bool mouseInViewport = Mouse.IsOver(listOutRect);
 
@@ -245,7 +265,7 @@ namespace GenerateGenesGizmo.UI {
 
       Texture2D headerTex = GetHeaderCheckboxTexture();
       if (Widgets.ButtonImage(chkRect, headerTex)) {
-        _listState.ToggleSelectAll(remainingCapacity);
+        PlaySelectionSound(_listState.ToggleSelectAll(remainingCapacity));
       }
 
       if (Mouse.IsOver(chkCell)) {
@@ -382,7 +402,8 @@ namespace GenerateGenesGizmo.UI {
       Rect listOutRect,
       float viewWidth,
       float totalContentHeight,
-      int remainingCapacity) {
+      int remainingCapacity,
+      int dragControlId) {
       if (_visibleRows.Count == 0) {
         EndDragSelection();
         return;
@@ -396,15 +417,26 @@ namespace GenerateGenesGizmo.UI {
         listOutRect.height);
 
       if (ev.type == EventType.MouseDown && ev.button == 0) {
-        if (listContentRect.Contains(ev.mousePosition)) {
-          float contentY =
-            (ev.mousePosition.y - listOutRect.y) + _scrollPosition.y;
-          int rowIndex = Mathf.FloorToInt(contentY / RowHeight);
-          if (rowIndex >= 0 && rowIndex < _visibleRows.Count) {
-            _listState.BeginDragSelection(rowIndex, remainingCapacity);
-            _lastDragRepaintTime = Time.realtimeSinceStartup;
-            ev.Use();
-          }
+        if (listContentRect.Contains(ev.mousePosition)
+          && DragSelectionMath.TryGetRowIndexAtY(
+            ev.mousePosition.y,
+            listOutRect.y,
+            listOutRect.height,
+            _scrollPosition.y,
+            RowHeight,
+            _visibleRows.Count,
+            out int rowIndex)) {
+          _listState.BeginDragSelection(
+            rowIndex,
+            remainingCapacity,
+            out SelectionChange selectionChange);
+          PlaySelectionSound(selectionChange);
+          _lastDragRepaintTime = Time.realtimeSinceStartup;
+          GUIUtility.hotControl = dragControlId;
+          _activeDragControlId = dragControlId;
+          _dragUsesHotControl = dragControlId != 0
+            && GUIUtility.hotControl == dragControlId;
+          ev.Use();
           return;
         }
 
@@ -416,9 +448,11 @@ namespace GenerateGenesGizmo.UI {
         return;
       }
 
-      if ((ev.rawType == EventType.MouseUp && ev.button == 0)
-        || (ev.type == EventType.Repaint && !Input.GetMouseButton(0))) {
+      if (ShouldEndDragSelection(ev)) {
         EndDragSelection();
+        if (ev.type == EventType.MouseUp) {
+          ev.Use();
+        }
         return;
       }
 
@@ -433,27 +467,29 @@ namespace GenerateGenesGizmo.UI {
         _lastDragRepaintTime = now;
 
         if (maxScrollY > 0f && dt > 0f) {
-          UpdateDragAutoScroll(
+          _scrollPosition.y = DragSelectionMath.ComputeAutoScrollY(
             ev.mousePosition.y,
-            listOutRect,
+            listOutRect.y,
+            listOutRect.yMax,
+            _scrollPosition.y,
             maxScrollY,
             dt);
         }
       }
 
-      if (ev.type == EventType.MouseDrag
-        || ev.type == EventType.Repaint
-        || ev.type == EventType.MouseMove) {
-        float clampedY = Mathf.Clamp(
+      if ((ev.type == EventType.MouseDrag && ev.button == 0)
+        || ev.type == EventType.Repaint) {
+        int rowIndex = DragSelectionMath.ClampRowIndexForDrag(
           ev.mousePosition.y,
           listOutRect.y,
-          Mathf.Max(listOutRect.y, listOutRect.yMax - 0.01f));
-        float contentY = (clampedY - listOutRect.y) + _scrollPosition.y;
-        int rowIndex = Mathf.Clamp(
-          Mathf.FloorToInt(contentY / RowHeight),
-          0,
-          _visibleRows.Count - 1);
-        _listState.UpdateDragSelection(rowIndex, remainingCapacity);
+          listOutRect.height,
+          _scrollPosition.y,
+          RowHeight,
+          _visibleRows.Count);
+        if (rowIndex >= 0) {
+          PlaySelectionSound(
+            _listState.UpdateDragSelection(rowIndex, remainingCapacity));
+        }
 
         if (ev.type == EventType.MouseDrag && ev.button == 0) {
           ev.Use();
@@ -461,31 +497,19 @@ namespace GenerateGenesGizmo.UI {
       }
     }
 
-    private void UpdateDragAutoScroll(
-      float mouseY,
-      Rect listOutRect,
-      float maxScrollY,
-      float dt) {
-      float direction = 0f;
-      float overflow = 0f;
-      if (mouseY < listOutRect.y) {
-        direction = -1f;
-        overflow = listOutRect.y - mouseY;
-      } else if (mouseY > listOutRect.yMax) {
-        direction = 1f;
-        overflow = mouseY - listOutRect.yMax;
-      } else {
-        return;
-      }
-
-      float speed = Mathf.Lerp(120f, 540f, Mathf.Clamp01(overflow / 80f));
-      _scrollPosition.y = Mathf.Clamp(
-        _scrollPosition.y + direction * speed * dt,
-        0f,
-        maxScrollY);
+    private static bool ShouldEndDragSelection(Event ev) {
+      return (ev.rawType == EventType.MouseUp
+          || ev.type == EventType.MouseUp)
+        && ev.button == 0;
     }
 
     private void EndDragSelection() {
+      if (_dragUsesHotControl
+        && GUIUtility.hotControl == _activeDragControlId) {
+        GUIUtility.hotControl = 0;
+      }
+      _activeDragControlId = 0;
+      _dragUsesHotControl = false;
       _lastDragRepaintTime = 0f;
       _listState.EndDragSelection();
     }
@@ -528,6 +552,17 @@ namespace GenerateGenesGizmo.UI {
         cancelRect,
         "GGG_Button_Cancel".Translate())) {
         Close();
+      }
+    }
+
+    private static void PlaySelectionSound(SelectionChange selectionChange) {
+      switch (selectionChange) {
+        case SelectionChange.Selected:
+          SoundDefOf.Checkbox_TurnedOn?.PlayOneShotOnCamera();
+          break;
+        case SelectionChange.Deselected:
+          SoundDefOf.Checkbox_TurnedOff?.PlayOneShotOnCamera();
+          break;
       }
     }
 

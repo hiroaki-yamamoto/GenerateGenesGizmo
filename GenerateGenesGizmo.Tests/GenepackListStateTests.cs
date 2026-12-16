@@ -298,6 +298,38 @@ namespace GenerateGenesGizmo.Tests {
     }
 
     [Fact]
+    public void DragSelection_PersistsAcrossVisibleEntryReads() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      var visibleBuffer = new List<GenepackCatalogEntry>();
+
+      state.CopyVisibleEntriesTo(visibleBuffer);
+      Assert.True(state.BeginDragSelection(0, remainingCapacity: 10));
+      Assert.True(state.IsDragSelecting);
+
+      // Simulate IMGUI Layout / Repaint passes reading visible rows mid-drag.
+      state.CopyVisibleEntriesTo(visibleBuffer);
+      Assert.True(state.IsDragSelecting);
+      _ = state.GetVisibleEntries();
+      Assert.True(state.IsDragSelecting);
+
+      state.UpdateDragSelection(2, remainingCapacity: 10);
+      state.CopyVisibleEntriesTo(visibleBuffer);
+      Assert.True(state.IsDragSelecting);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.True(state.IsSelected(2));
+
+      state.UpdateDragSelection(1, remainingCapacity: 10);
+      Assert.True(state.IsSelected(0));
+      Assert.True(state.IsSelected(1));
+      Assert.False(state.IsSelected(2));
+
+      state.EndDragSelection();
+      Assert.False(state.IsDragSelecting);
+      Assert.Equal(2, state.SelectedCount);
+    }
+
+    [Fact]
     public void ConcurrentOperations_RemainThreadSafe() {
       var state = new GenepackListState(CreateSampleCatalog());
       var buffer = new List<GenepackCatalogEntry>();
@@ -316,6 +348,148 @@ namespace GenerateGenesGizmo.Tests {
 
       state.CopyVisibleEntriesTo(buffer);
       Assert.True(state.SelectedCount <= 2);
+    }
+
+    [Fact]
+    public void BeginDragSelection_ReportsSelectionChangeAccurately() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.False(
+        state.BeginDragSelection(
+          -1,
+          remainingCapacity: 2,
+          out SelectionChange invalidChange));
+      Assert.Equal(SelectionChange.None, invalidChange);
+
+      Assert.True(
+        state.BeginDragSelection(
+          0,
+          remainingCapacity: 0,
+          out SelectionChange blockedChange));
+      Assert.Equal(SelectionChange.None, blockedChange);
+      state.EndDragSelection();
+
+      Assert.True(
+        state.BeginDragSelection(
+          0,
+          remainingCapacity: 1,
+          out SelectionChange selectChange));
+      Assert.Equal(SelectionChange.Selected, selectChange);
+      state.EndDragSelection();
+
+      Assert.True(
+        state.BeginDragSelection(
+          1,
+          remainingCapacity: 1,
+          out SelectionChange fullChange));
+      Assert.Equal(SelectionChange.None, fullChange);
+      state.EndDragSelection();
+
+      Assert.True(
+        state.BeginDragSelection(
+          0,
+          remainingCapacity: 1,
+          out SelectionChange deselectChange));
+      Assert.Equal(SelectionChange.Deselected, deselectChange);
+    }
+
+    [Fact]
+    public void UpdateDragSelection_ReportsChangesOnlyWhenSelectionChanges() {
+      var state = new GenepackListState(CreateSampleCatalog());
+      Assert.True(state.TrySetSelected(1, true, remainingCapacity: 3));
+
+      Assert.True(
+        state.BeginDragSelection(
+          0,
+          remainingCapacity: 3,
+          out SelectionChange startSelect));
+      Assert.Equal(SelectionChange.Selected, startSelect);
+
+      // Same index produces no change.
+      Assert.Equal(
+        SelectionChange.None,
+        state.UpdateDragSelection(0, remainingCapacity: 3));
+
+      // Row 1 was already selected in snapshot, so extending over it is a
+      // no-op.
+      Assert.Equal(
+        SelectionChange.None,
+        state.UpdateDragSelection(1, remainingCapacity: 3));
+
+      // Row 2 becomes selected.
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(2, remainingCapacity: 3));
+
+      // Capacity is now 3/3, so row 3 cannot be added.
+      Assert.Equal(
+        SelectionChange.None,
+        state.UpdateDragSelection(3, remainingCapacity: 3));
+
+      // Shrinking back to row 1 reverts row 2 (deselected).
+      Assert.Equal(
+        SelectionChange.Deselected,
+        state.UpdateDragSelection(1, remainingCapacity: 3));
+      state.EndDragSelection();
+
+      // Deselect drag: start on row 1 (selected), drag to row 0 (selected),
+      // then shrink back to row 1 (restores row 0).
+      Assert.True(
+        state.BeginDragSelection(
+          1,
+          remainingCapacity: 3,
+          out SelectionChange startDeselect));
+      Assert.Equal(SelectionChange.Deselected, startDeselect);
+      Assert.Equal(
+        SelectionChange.Deselected,
+        state.UpdateDragSelection(0, remainingCapacity: 3));
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(1, remainingCapacity: 3));
+      state.EndDragSelection();
+
+      // Jumping across anchor reports the drag's target direction.
+      Assert.True(
+        state.BeginDragSelection(
+          2,
+          remainingCapacity: 4,
+          out SelectionChange anchorSelect));
+      Assert.Equal(SelectionChange.Selected, anchorSelect);
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(3, remainingCapacity: 4));
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.UpdateDragSelection(0, remainingCapacity: 4));
+    }
+
+    [Fact]
+    public void ToggleSelectAll_ReportsSelectionChangeAccurately() {
+      var state = new GenepackListState(CreateSampleCatalog());
+
+      Assert.Equal(
+        SelectionChange.None,
+        state.ToggleSelectAll(remainingCapacity: 0));
+
+      state.SearchQuery = "nonexistent";
+      Assert.Equal(
+        SelectionChange.None,
+        state.ToggleSelectAll(remainingCapacity: 4));
+
+      state.SearchQuery = string.Empty;
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.ToggleSelectAll(remainingCapacity: 2));
+      Assert.Equal(
+        SelectionChange.Deselected,
+        state.ToggleSelectAll(remainingCapacity: 2));
+
+      Assert.Equal(
+        SelectionChange.Selected,
+        state.ToggleSelectAll(remainingCapacity: 10));
+      Assert.Equal(
+        SelectionChange.Deselected,
+        state.ToggleSelectAll(remainingCapacity: 10));
     }
   }
 }

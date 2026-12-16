@@ -10,6 +10,8 @@ namespace GenerateGenesGizmo.Logic {
     private readonly List<GenepackCatalogEntry> _catalog;
     private readonly HashSet<int> _selectedOrders = new HashSet<int>();
     private readonly HashSet<int> _dragSnapshot = new HashSet<int>();
+    private readonly HashSet<int> _previousSelectionScratch =
+      new HashSet<int>();
     private readonly List<GenepackCatalogEntry> _visibleCache =
       new List<GenepackCatalogEntry>();
 
@@ -115,7 +117,6 @@ namespace GenerateGenesGizmo.Logic {
     /// <returns>Read-only list of currently visible entries.</returns>
     public IReadOnlyList<GenepackCatalogEntry> GetVisibleEntries() {
       lock (_sync) {
-        ClearDragStateInternal();
         RebuildVisibleCacheIfNeeded();
         return _visibleCache.AsReadOnly();
       }
@@ -132,7 +133,6 @@ namespace GenerateGenesGizmo.Logic {
       }
 
       lock (_sync) {
-        ClearDragStateInternal();
         RebuildVisibleCacheIfNeeded();
         dest.Clear();
         dest.AddRange(_visibleCache);
@@ -243,10 +243,35 @@ namespace GenerateGenesGizmo.Logic {
     public bool BeginDragSelection(
       int visibleIndex,
       int remainingCapacity) {
+      return BeginDragSelection(visibleIndex, remainingCapacity, out _);
+    }
+
+    /// <summary>
+    /// Starts a contiguous drag selection session anchored at
+    /// <paramref name="visibleIndex"/>, toggling that row's selection state
+    /// as the target state for the drag range and reporting the resulting
+    /// selection transition.
+    /// </summary>
+    /// <param name="visibleIndex">
+    /// Zero-based index in the currently visible list.
+    /// </param>
+    /// <param name="remainingCapacity">Remaining building slots.</param>
+    /// <param name="selectionChange">
+    /// Net selection change applied to the anchor row.
+    /// </param>
+    /// <returns>
+    /// <c>true</c> if <paramref name="visibleIndex"/> was valid and the
+    /// session started; otherwise <c>false</c>.
+    /// </returns>
+    public bool BeginDragSelection(
+      int visibleIndex,
+      int remainingCapacity,
+      out SelectionChange selectionChange) {
       lock (_sync) {
         RebuildVisibleCacheIfNeeded();
         if (visibleIndex < 0 || visibleIndex >= _visibleCache.Count) {
           ClearDragStateInternal();
+          selectionChange = SelectionChange.None;
           return false;
         }
 
@@ -256,7 +281,8 @@ namespace GenerateGenesGizmo.Logic {
         }
 
         GenepackCatalogEntry anchor = _visibleCache[visibleIndex];
-        _dragTargetSelected = !_selectedOrders.Contains(anchor.CatalogOrder);
+        bool wasSelected = _selectedOrders.Contains(anchor.CatalogOrder);
+        _dragTargetSelected = !wasSelected;
         _dragAnchorVisibleIndex = visibleIndex;
         _dragLastVisibleIndex = visibleIndex;
         _isDragSelecting = true;
@@ -265,6 +291,9 @@ namespace GenerateGenesGizmo.Logic {
           anchor.CatalogOrder,
           _dragTargetSelected,
           remainingCapacity);
+
+        bool isSelected = _selectedOrders.Contains(anchor.CatalogOrder);
+        selectionChange = ClassifyAnchorTransition(wasSelected, isSelected);
         return true;
       }
     }
@@ -280,22 +309,30 @@ namespace GenerateGenesGizmo.Logic {
     /// Current zero-based index in the visible list under the pointer.
     /// </param>
     /// <param name="remainingCapacity">Remaining building slots.</param>
-    public void UpdateDragSelection(
+    /// <returns>
+    /// Net selection transition applied by this drag update.
+    /// </returns>
+    public SelectionChange UpdateDragSelection(
       int currentVisibleIndex,
       int remainingCapacity) {
       lock (_sync) {
         if (!_isDragSelecting) {
-          return;
+          return SelectionChange.None;
         }
 
         RebuildVisibleCacheIfNeeded();
         if (currentVisibleIndex < 0 ||
             currentVisibleIndex >= _visibleCache.Count) {
-          return;
+          return SelectionChange.None;
         }
 
         if (currentVisibleIndex == _dragLastVisibleIndex) {
-          return;
+          return SelectionChange.None;
+        }
+
+        _previousSelectionScratch.Clear();
+        foreach (int order in _selectedOrders) {
+          _previousSelectionScratch.Add(order);
         }
 
         _selectedOrders.Clear();
@@ -315,6 +352,7 @@ namespace GenerateGenesGizmo.Logic {
         }
 
         _dragLastVisibleIndex = currentVisibleIndex;
+        return ClassifySelectionSetTransition();
       }
     }
 
@@ -358,7 +396,10 @@ namespace GenerateGenesGizmo.Logic {
     /// visible entries are already selected or the capacity limit is reached.
     /// </summary>
     /// <param name="remainingCapacity">Remaining building slots.</param>
-    public void ToggleSelectAll(int remainingCapacity) {
+    /// <returns>
+    /// Net selection transition applied by this toggle operation.
+    /// </returns>
+    public SelectionChange ToggleSelectAll(int remainingCapacity) {
       int limit = Math.Max(0, remainingCapacity);
       lock (_sync) {
         ClearDragStateInternal();
@@ -368,17 +409,24 @@ namespace GenerateGenesGizmo.Logic {
           _visibleCache.Count > 0 && visibleSelected == _visibleCache.Count;
 
         if (allVisibleSelected) {
+          int beforeCount = _selectedOrders.Count;
           foreach (GenepackCatalogEntry entry in _visibleCache) {
             _selectedOrders.Remove(entry.CatalogOrder);
           }
-          return;
+          return _selectedOrders.Count < beforeCount
+            ? SelectionChange.Deselected
+            : SelectionChange.None;
         }
 
         if (_selectedOrders.Count >= limit) {
+          int beforeCount = _selectedOrders.Count;
           _selectedOrders.Clear();
-          return;
+          return beforeCount > 0
+            ? SelectionChange.Deselected
+            : SelectionChange.None;
         }
 
+        int countBefore = _selectedOrders.Count;
         foreach (GenepackCatalogEntry entry in _visibleCache) {
           if (_selectedOrders.Count >= limit) {
             break;
@@ -386,6 +434,10 @@ namespace GenerateGenesGizmo.Logic {
 
           _selectedOrders.Add(entry.CatalogOrder);
         }
+
+        return _selectedOrders.Count > countBefore
+          ? SelectionChange.Selected
+          : SelectionChange.None;
       }
     }
 
@@ -461,6 +513,51 @@ namespace GenerateGenesGizmo.Logic {
 
       _selectedOrders.Add(catalogOrder);
       return true;
+    }
+
+    private static SelectionChange ClassifyAnchorTransition(
+      bool wasSelected,
+      bool isSelected) {
+      if (!wasSelected && isSelected) {
+        return SelectionChange.Selected;
+      }
+      if (wasSelected && !isSelected) {
+        return SelectionChange.Deselected;
+      }
+      return SelectionChange.None;
+    }
+
+    private SelectionChange ClassifySelectionSetTransition() {
+      bool anyAdded = false;
+      foreach (int order in _selectedOrders) {
+        if (!_previousSelectionScratch.Contains(order)) {
+          anyAdded = true;
+          break;
+        }
+      }
+
+      bool anyRemoved = false;
+      foreach (int order in _previousSelectionScratch) {
+        if (!_selectedOrders.Contains(order)) {
+          anyRemoved = true;
+          break;
+        }
+      }
+
+      _previousSelectionScratch.Clear();
+
+      if (anyAdded && !anyRemoved) {
+        return SelectionChange.Selected;
+      }
+      if (anyRemoved && !anyAdded) {
+        return SelectionChange.Deselected;
+      }
+      if (anyAdded && anyRemoved) {
+        return _dragTargetSelected
+          ? SelectionChange.Selected
+          : SelectionChange.Deselected;
+      }
+      return SelectionChange.None;
     }
 
     private void ClearDragStateInternal() {
